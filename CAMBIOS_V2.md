@@ -1270,3 +1270,73 @@ Es el tipo predeterminado al abrir "➕ Registro manual".
 - **Al autorizar:** la entrada queda a las **08:00** (original 12:15 guardada) y la salida
   recalcula a **9 h**, marcada para revisión y con horas pendientes de repartir.
 - **Entrada posterior de otro día** → sigue bloqueado con el motivo.
+
+---
+
+# v2.35 — Corrección: "Error al guardar la distribución" en días con jornada + viaje
+
+## Qué pasaba (caso Salcedo Salinas, sábado 14-nov)
+- **El día tenía dos periodos:**
+  - jornada 7:53 → 12:55 (5.01 h);
+  - día de viaje 5:33 p.m. → salida automática (4.5 h).
+- **Al editar la distribución en Jobs por día** (9.51 h a 685-61), aparecía "Error al guardar la
+  distribución". Había dos problemas:
+  1. **Validación del servidor:** al guardar se revisaba el permiso de ADMIN usando la validación
+     completa y filtrando por la palabra "ADMIN". El mensaje "…no es un Job en WIP… o usa ADMIN"
+     también contiene esa palabra, así que se **bloqueaba la edición** cuando el Job ya no estaba en
+     WIP en la Suite.
+  2. **Varios periodos en un día:** las 9.51 h se guardaban **todas en la primera salida** (de
+     5.01 h), y la salida del viaje se quedaba sin distribuir.
+
+## Corrección
+- **Al editar las horas** (`PATCH /api/records/:id`), el servidor **solo valida el permiso de
+  ADMIN**. Se puede corregir la distribución de días pasados aunque el Job ya haya salido de WIP.
+- **Si el día tiene varios periodos,** la distribución editada **se reparte entre sus salidas en
+  orden**, sin pasar las horas de cada una: 5.01 h en la jornada y 4.5 h en el viaje. El aviso
+  indica en cuántos periodos se repartió.
+- **Si no se puede guardar,** el aviso muestra el motivo que envía el servidor (antes solo decía
+  "Error al guardar la distribución").
+
+## Probado
+- **Edición con el Job 685-61** (fuera de WIP) → se guarda (antes: error).
+- **Sábado con jornada (5.01 h) + viaje (4.5 h), 9.51 h a 685-61** → jornada 685-61: 5.01 y
+  viaje 685-61: 4.5. Ya ninguna queda pendiente.
+- **Trabajador sin permiso de ADMIN** → se sigue rechazando ADMIN, ahora con el motivo en el aviso.
+
+## v2.36 — Servicio después del viaje (segundo registro Entrada–Salida en el día)
+
+**Caso:** el trabajador viaja (entrada y salida de "✈ Día de viaje") y al llegar va directo a hacer un
+servicio en un lugar que no es uno de sus puntos registrados. Antes, la segunda entrada del día pedía estar
+dentro de un punto, o había que marcarla otra vez como viaje, y entonces las horas del servicio quedaban como
+horas de viaje.
+
+**Qué cambia:**
+- **Botón "🛠 Servicio después del viaje":** aparece junto a "✈ Día de viaje" **solo si hoy el trabajador ya
+  cerró un periodo de viaje** (entrada de viaje con su salida). Lo decide el servidor
+  (`GET /api/servicio-post-viaje/disponible`).
+- **Datos que se piden:** el **cliente o lugar del servicio**, que es obligatorio. Se propone el destino del
+  viaje.
+- **Ubicación:** en esa entrada **no se valida** (sí se guarda el punto donde registra); tampoco en su salida
+  ni en sus pausas, que heredan la marca, como en el día de viaje.
+- **Cómo queda el registro:**
+  - ubicación "Servicio (tras viaje): <lugar>";
+  - `servicio_post_viaje: { activo, lugar, viaje_entrada_id, punto }`;
+  - **las horas del servicio** se reparten por Job en la salida, como cualquier jornada.
+- **El periodo termina con la salida.** Si el mismo día hay otro servicio, se puede volver a usar el botón.
+- **Jornada normal repartida entre los periodos del día:** al calcular horas normales y extra de una salida, a
+  la jornada del día (lun–jue 10 h, vie 8 h) se le descuentan las horas de las salidas anteriores del mismo
+  día. Ejemplo: viaje 6 h + servicio 6 h un martes = 10 h normales + 2 h extra (antes contaba 12 h normales).
+- **Validaciones del servidor:**
+  - sin un viaje cerrado hoy → "Solo puedes registrar «Servicio después del viaje» si hoy ya cerraste un
+    periodo de viaje";
+  - sin lugar → se pide;
+  - **una entrada normal fuera de los puntos se sigue rechazando.**
+- **Configuración:** respeta el ajuste existente del día de viaje (`viaje.habilitado`).
+
+**Probado (PostgreSQL):**
+- Sin viaje previo → rechazado.
+- Entrada de viaje → salida de viaje → "disponible: sí".
+- Entrada normal a 12 km del punto → rechazada (como siempre).
+- "Servicio" sin lugar → se pide.
+- "Servicio en Inteva Querétaro" → **entrada registrada** con el punto guardado → **salida** heredada.
+

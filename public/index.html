@@ -2997,7 +2997,7 @@ async function startApp() {
     records = await r.json();
     showPanel('registro');
     startClock();
-    startGeo();
+    startGeo(); setTimeout(servicioRevisar, 300);                          // v2.36
     loadMyRecords();
     loadHomeNotifications();
     document.getElementById('heroWorkerName').textContent = currentUser.name;
@@ -3130,7 +3130,7 @@ function checkGeo() {
   }, err => {
     status.className = 'geo-status geo-fail';
     status.innerHTML = '<span>❌</span> No se pudo obtener ubicación. Verifique permisos.';
-    if (enViaje()) { checkGeofence(); return; }                          // v2.24: en viaje no se exige
+    if (enViaje() || enServicio()) { checkGeofence(); return; }          // v2.24 / v2.36: no se exige
     disableActionBtns();
   }, { enableHighAccuracy: true, timeout: 15000 });
 }
@@ -3222,10 +3222,42 @@ function viajeAbierto() {                  // periodo de viaje en curso (la últ
   return (u && u.type === 'entrada' && u.viaje && u.viaje.activo) ? u.viaje : null;
 }
 function enViaje() { return !!(viajeAbierto() || _viajeSel); }
+// ═══ v2.36 — Servicio después del viaje (segundo periodo del día) ═══
+let _servSel = null, _servDisp = null;      // _servSel = { lugar } · _servDisp = respuesta del servidor
+function servicioAbierto() {
+  if (!currentUser || currentUser.role !== 'worker') return null;
+  const u = getLastRecord();
+  return (u && u.type === 'entrada' && u.servicio_post_viaje && u.servicio_post_viaje.activo) ? u.servicio_post_viaje : null;
+}
+function enServicio() { return !!(servicioAbierto() || _servSel); }
+async function servicioRevisar() {
+  _servDisp = null;
+  if (!currentUser || currentUser.role !== 'worker') return;
+  const u = getLastRecord(); if (u && u.type === 'entrada') return;
+  try { _servDisp = await (await fetch('/api/servicio-post-viaje/disponible?workerId=' + encodeURIComponent(currentUser.id))).json(); } catch (e) {}
+  renderViaje();
+}
+function servicioActivar() {
+  const u = getLastRecord();
+  if (u && u.type === 'entrada') return toast('Ya tienes una entrada abierta.', 'error');
+  const m = prompt('Servicio después del viaje — escribe el cliente o lugar del servicio (ej. "Servicio en Inteva Querétaro, línea 3"):', (_servDisp && _servDisp.viaje && _servDisp.viaje.motivo) || '');
+  if (m === null) return;
+  if (m.trim().length < 3) return toast('Escribe el cliente o lugar del servicio', 'error');
+  _servSel = { lugar: m.trim() }; _viajeSel = null;
+  renderViaje(); checkGeofence();
+}
+function servicioQuitar() { _servSel = null; renderViaje(); checkGeofence(); }
 function renderViaje() {
   const box = document.getElementById('viajeBox'); if (!box) return;
   if (!currentUser || currentUser.role !== 'worker') { box.style.display = 'none'; return; }
   box.style.display = '';
+  const sa = servicioAbierto();                                                      // v2.36
+  if (sa) { box.innerHTML = `<div style="display:inline-block;padding:8px 14px;border-radius:999px;background:#ecfdf5;color:#065f46;font-size:13px;font-weight:600">🛠 Servicio después del viaje · ${escapeHtml(sa.lugar||'')} — termina al registrar tu salida</div>`; return; }
+  if (_servSel) {
+    box.innerHTML = `<div style="display:inline-flex;gap:8px;align-items:center;padding:8px 14px;border-radius:999px;background:#ecfdf5;color:#065f46;font-size:13px;font-weight:600">🛠 Servicio después del viaje: ${escapeHtml(_servSel.lugar)} <button onclick="servicioQuitar()" style="border:none;background:none;color:#c8102e;font-weight:700;cursor:pointer">✕ Quitar</button></div>
+      <div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px">Segundo registro del día: tu ubicación no se valida en esta entrada ni en su salida (sí se guarda el punto donde registras).</div>`;
+    return;
+  }
   const ab = viajeAbierto();
   if (ab) { box.innerHTML = `<div style="display:inline-block;padding:8px 14px;border-radius:999px;background:#eef2ff;color:#3730a3;font-size:13px;font-weight:600">✈ Periodo de viaje activo · ${ab.motivo ? escapeHtml(ab.motivo) : ''} — termina al registrar tu salida</div>`; return; }
   if (_viajeSel) {
@@ -3233,7 +3265,8 @@ function renderViaje() {
       <div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px">Tu ubicación no se valida en esta entrada ni en su salida (sí se guarda el punto donde registras).</div>`;
     return;
   }
-  box.innerHTML = `<button class="btn btn-secondary btn-sm" onclick="viajeActivar()" style="border-style:dashed">✈ Día de viaje</button>`;
+  box.innerHTML = `<button class="btn btn-secondary btn-sm" onclick="viajeActivar()" style="border-style:dashed">✈ Día de viaje</button>`
+    + (_servDisp && _servDisp.disponible ? ` <button class="btn btn-secondary btn-sm" onclick="servicioActivar()" style="border-style:dashed;border-color:#059669;color:#065f46" title="Hoy ya cerraste tu viaje: abre un segundo registro de entrada y salida para el servicio">🛠 Servicio después del viaje</button>` : '');
 }
 function viajeActivar() {
   const u = getLastRecord();
@@ -3250,6 +3283,11 @@ function escapeHtml(t) { return String(t || '').replace(/[&<>"']/g, c => ({ '&':
 function checkGeofence() {
   const status = document.getElementById('geoStatus');
   renderViaje();
+  if (!esHomeOffice() && enServicio()) {                                // v2.36
+    status.className = 'geo-status geo-ok';
+    status.innerHTML = '<span>🛠</span> Servicio después del viaje: la ubicación no es requisito' + (currentLat !== null ? ' · se registrará el punto donde estés' : '');
+    enableActionBtns(); return;
+  }
   if (!esHomeOffice() && enViaje()) {                                   // v2.24
     status.className = 'geo-status geo-ok';
     status.innerHTML = '<span>✈</span> Día de viaje: la ubicación no es requisito' + (currentLat !== null ? ' · se registrará el punto donde estés' : '');
@@ -3434,6 +3472,12 @@ async function registerRecord(type) {
         let baseLimit = 0;
         if (entradaDow >= 1 && entradaDow <= 4) baseLimit = 10;
         else if (entradaDow === 5) baseLimit = 8;
+        // v2.36: con varios periodos en el día (p. ej. viaje + servicio), la jornada normal se reparte:
+        // a este periodo solo le queda lo que no usaron las salidas anteriores del mismo día
+        { const diaE = lastEntrada.toDateString();
+          const previas = records.filter(r => r.workerId === currentUser.id && r.type === 'salida' && new Date(r.timestamp).toDateString() === diaE)
+                                 .reduce((a, r) => a + (parseFloat(r.totalHours) || 0), 0);
+          baseLimit = Math.max(0, baseLimit - previas); }
         // Sat/Sun entrada: all extra
         if (entradaDow === 0 || entradaDow === 6) {
           baseHours  = 0;
@@ -3479,6 +3523,7 @@ async function enviarRegistro(record) {
     if (p) Object.assign(record, p);
   }
   if (type === 'entrada' && _viajeSel) { record.viaje = true; record.viajeMotivo = _viajeSel.motivo; }     // v2.24
+  if (type === 'entrada' && _servSel) { record.servicioPostViaje = true; record.servicioLugar = _servSel.lugar; }   // v2.36
   try {
     const r = await fetch('/api/records', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(record) });
     const data = await r.json();
@@ -3486,7 +3531,8 @@ async function enviarRegistro(record) {
       toast(`${type === 'entrada' ? '🟢 Entrada' : '🔴 Salida'} registrada correctamente${data.record && data.record.viaje ? ' (día de viaje)' : ''}`, 'success');
       records.push(data.record);
       _viajeSel = null;                                                    // v2.24: el viaje vale para un solo periodo
-      setTimeout(() => { renderViaje(); checkGeofence(); }, 0);
+      _servSel = null; _servDisp = null;                                   // v2.36
+      setTimeout(() => { renderViaje(); checkGeofence(); servicioRevisar(); }, 0);     // v2.36: ¿se abre «servicio después del viaje»?
       _registroSesion = type;                           // v2.3: bloquea el otro movimiento en esta sesión
       loadMyRecords();
       setTimeout(cargarCardex, 600);                    // v2.4: horas de la semana
@@ -3703,7 +3749,7 @@ async function saveJobHours() {
       document.getElementById('jhSubtitulo').innerHTML = 'Reparte tus horas del día <b>antes</b> de registrar tu salida. La salida se registra al confirmar.';
       loadMyRecords();
       setTimeout(revisarHorasPendientes, 600);                    // v2.18: siguiente día pendiente del checador
-    } else { toast('Error al guardar la distribución', 'error'); }
+    } else { let m = ''; try { m = (await r.json()).error || ''; } catch (e) {} toast(m ? `No se guardó: ${m}` : 'Error al guardar la distribución', 'error'); }
   } catch(e) { toast('Error de conexión', 'error'); }
 }
 
@@ -3791,17 +3837,31 @@ async function adminSaveJobHours() {
     return toast(`Las horas asignadas (${assigned} h) exceden el total de la jornada (${adminPendingTotal} h)`, 'error');
   }
 
-  try {
-    const r = await fetch(`/api/records/${adminPendingRecordId}`, {
-      method: 'PATCH',
-      headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ jobHours })
+  // v2.35: si el día tiene varios periodos (p. ej. jornada + día de viaje), la distribución se reparte
+  // entre sus salidas en orden, sin pasar las horas de cada una (antes todo caía en la primera salida
+  // y la del viaje se quedaba sin distribuir).
+  const dia = (jobsReportData && jobsReportData.days || []).find(d => d.salidaId === adminPendingRecordId);
+  const periodos = dia && dia.salidasLista && dia.salidasLista.length > 1 ? dia.salidasLista.slice().sort((a, b) => new Date(a.hora) - new Date(b.hora)) : null;
+  const envios = [];
+  if (periodos) {
+    const pend = jobHours.map(j => ({ ...j }));
+    periodos.forEach((p, k) => {
+      let cap = k === periodos.length - 1 ? Infinity : p.total; const jh = [];
+      for (const j of pend) { if (cap <= 0) break; if (j.hours <= 0) continue; const h = Math.round(Math.min(j.hours, cap) * 100) / 100; jh.push({ job: j.job, hours: h }); j.hours = Math.round((j.hours - h) * 100) / 100; cap -= h; }
+      if (jh.length) envios.push({ id: p.id, jobHours: jh });
     });
-    if (r.ok) {
-      toast('Distribución actualizada ✓', 'success');
+  } else envios.push({ id: adminPendingRecordId, jobHours });
+  try {
+    let r = null;
+    for (const e of envios) {
+      r = await fetch(`/api/records/${e.id}`, { method: 'PATCH', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ jobHours: e.jobHours }) });
+      if (!r.ok) break;
+    }
+    if (r && r.ok) {
+      toast(periodos ? `Distribución actualizada ✓ (repartida en ${envios.length} periodos del día)` : 'Distribución actualizada ✓', 'success');
       closeModal('adminJobHoursModal');
       loadJobsReport();
-    } else { toast('Error al guardar la distribución', 'error'); }
+    } else { let m = ''; try { m = (await r.json()).error || ''; } catch (e) {} toast(m ? `No se guardó: ${m}` : 'Error al guardar la distribución', 'error'); }
   } catch(e) { toast('Error de conexión', 'error'); }
 }
 
@@ -4932,7 +4992,8 @@ async function loadJobsReport() {
     const jobMap  = {};
     salidasDia.forEach(sx => (sx.jobHours || []).forEach(jh => { jobMap[jh.job] = r2h((jobMap[jh.job] || 0) + (Number(jh.hours) || 0)); }));
     const totalDia = r2h(salidasDia.reduce((a, sx) => a + (Number(sx.totalHours) || 0), 0));
-    days.push({ dayName: DAY_NAMES[i], date, dateStr, totalHours: totalDia || 0, jobMap, isWeekend: i >= 5, salidaId: salida?.id || null, salidas: salidasDia.length });
+    days.push({ dayName: DAY_NAMES[i], date, dateStr, totalHours: totalDia || 0, jobMap, isWeekend: i >= 5, salidaId: salida?.id || null, salidas: salidasDia.length,
+                salidasLista: salidasDia.map(sx => ({ id: sx.id, total: Number(sx.totalHours) || 0, viaje: !!(sx.viaje && sx.viaje.activo), hora: sx.timestamp })) });   // v2.35
   }
 
   jobsReportData = { worker, week, year, monday, sunday, days, jobs };

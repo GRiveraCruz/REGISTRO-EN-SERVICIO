@@ -816,6 +816,47 @@ async function periodoViaje(workerId, tipo, b) {
     return { motivo: ult.data.viaje.motivo, entrada_id: ult.id };
   return null;
 }
+// ─── SERVICIO DESPUÉS DEL VIAJE (v2.36) ───────────────────────────────────────
+// Si HOY el trabajador ya tuvo un periodo de viaje cerrado (entrada de viaje + su salida), puede abrir un
+// segundo periodo Entrada–Salida para el servicio en el lugar al que llegó, aunque no sea uno de los puntos
+// registrados: la ubicación no se valida (se guarda el punto) y se pide el cliente / lugar del servicio.
+// La salida (y las pausas) de ese periodo heredan la marca; el periodo termina con la salida.
+async function viajeCerradoHoy(workerId) {
+  const hoy = new Date().toLocaleDateString('en-CA', { timeZone: TZ_LOCAL });
+  const desde = new Date(Date.now() - 36 * 3600000).toISOString();
+  const regs = (await db.q(`SELECT id, tipo, ts, data FROM kiosco_registros WHERE worker_tid = $1 AND ts >= $2 ORDER BY ts ASC`, [workerId, desde])).rows;
+  let ultimo = null;
+  for (let i = 0; i < regs.length; i++) {
+    const r = regs[i];
+    if (r.tipo !== 'entrada' || !(r.data && r.data.viaje && r.data.viaje.activo)) continue;
+    const sal = regs.slice(i + 1).find(x => x.tipo === 'salida');
+    if (sal && new Date(sal.ts).toLocaleDateString('en-CA', { timeZone: TZ_LOCAL }) === hoy)
+      ultimo = { entrada_id: r.id, entrada: r.ts, salida: sal.ts, motivo: r.data.viaje.motivo || '' };
+  }
+  return ultimo;
+}
+async function periodoServicio(workerId, tipo, b) {
+  if (tipo === 'entrada') {
+    if (!b.servicioPostViaje) return null;
+    const cfg = await db.getConfig('viaje', { habilitado: true });
+    if (cfg && cfg.habilitado === false) return { error: 'El registro de días de viaje está deshabilitado. Contacta a RRHH.' };
+    const v = await viajeCerradoHoy(workerId);
+    if (!v) return { error: 'Solo puedes registrar "Servicio después del viaje" si hoy ya cerraste un periodo de viaje (entrada de viaje y su salida).' };
+    const lugar = String(b.servicioLugar || '').trim().slice(0, 200);
+    if (lugar.length < 3) return { error: 'Indica el cliente o lugar donde realizas el servicio' };
+    return { lugar, viaje: v };
+  }
+  const ult = (await db.q('SELECT id, tipo, data FROM kiosco_registros WHERE worker_tid = $1 ORDER BY ts DESC LIMIT 1', [workerId])).rows[0];
+  if (ult && ult.tipo === 'entrada' && ult.data && ult.data.servicio_post_viaje && ult.data.servicio_post_viaje.activo)
+    return { lugar: ult.data.servicio_post_viaje.lugar, entrada_id: ult.id, viaje: { entrada_id: ult.data.servicio_post_viaje.viaje_entrada_id } };
+  return null;
+}
+app.get('/api/servicio-post-viaje/disponible', aw(async (req, res) => {
+  const wid = String(req.query.workerId || ''); if (!wid) return res.json({ disponible: false });
+  const v = await viajeCerradoHoy(wid);
+  res.json({ disponible: !!v, viaje: v });
+}));
+
 app.get('/api/viajes', aw(async (req, res) => {
   const params = [], cond = ["(data->'viaje'->>'activo')::boolean IS TRUE"];
   if (req.query.from) { params.push(limiteLocal(req.query.from, false)); cond.push(`ts >= $${params.length}`); }
@@ -1074,14 +1115,23 @@ app.post('/api/records', aw(async (req, res) => {
   const viaje = await periodoViaje(workerId, tipo, b);
   if (viaje && viaje.error) return res.status(400).json({ error: viaje.error });
   if (!viaje) delete b.viaje;
+  // v2.36: servicio después del viaje (segundo periodo del día, sin validar ubicación)
+  const serv = viaje ? null : await periodoServicio(workerId, tipo, b);
+  if (serv && serv.error) return res.status(400).json({ error: serv.error });
+  delete b.servicioPostViaje; delete b.servicioLugar;
   // v2.17: la ubicación la valida el servidor (no se confía en el navegador)
-  const geo = viaje ? { ok: true, viaje: true, alertas: [] } : await validarUbicacion(workerId, b, ver.dispositivo.tipo);
+  const geo = (viaje || serv) ? { ok: true, viaje: !!viaje, servicio: !!serv, alertas: [] } : await validarUbicacion(workerId, b, ver.dispositivo.tipo);
   if (!geo.ok) return res.status(403).json({ error: geo.error, geo_rechazo: !!geo.geo_rechazo });
   if (viaje) {
     const punto = (b.lat != null && b.lng != null) ? { lat: Number(b.lat), lng: Number(b.lng), accuracy: b.accuracy == null ? null : Number(b.accuracy) } : null;
     b.inGeofence = false; b.locationId = null; b.locationName = 'Día de viaje';
     b.viaje = { activo: true, motivo: viaje.motivo, entrada_id: viaje.entrada_id || null, punto };
     b.geo = { validado_servidor: false, viaje: true, accuracy: punto ? punto.accuracy : null };
+  } else if (serv) {                                                                           // v2.36
+    const punto = (b.lat != null && b.lng != null) ? { lat: Number(b.lat), lng: Number(b.lng), accuracy: b.accuracy == null ? null : Number(b.accuracy) } : null;
+    b.inGeofence = false; b.locationId = null; b.locationName = 'Servicio (tras viaje): ' + serv.lugar;
+    b.servicio_post_viaje = { activo: true, lugar: serv.lugar, viaje_entrada_id: (serv.viaje && serv.viaje.entrada_id) || null, entrada_id: serv.entrada_id || null, punto };
+    b.geo = { validado_servidor: false, servicio_post_viaje: true, accuracy: punto ? punto.accuracy : null };
   } else if (!geo.homeOffice) {
     b.inGeofence = true; b.locationId = geo.location.id; b.locationName = geo.location.name || b.locationName;
     b.geo = { distancia_m: geo.distancia_m, accuracy: geo.datos.accuracy, validado_servidor: true, alertas: geo.alertas,
@@ -1090,7 +1140,7 @@ app.post('/api/records', aw(async (req, res) => {
   }
   delete b.geoTs; delete b.clientNow; delete b.geoMuestras; delete b.viajeMotivo;
   // v2.10: trabajador en Smart Work → el registro se marca así (la ubicación no se valida)
-  { const wHO = await trabajadorPorId(workerId); b.homeOffice = !!(wHO && wHO.homeOffice); if (b.homeOffice && !viaje) { b.inGeofence = false; b.locationName = 'Smart Work'; b.locationId = null; } }
+  { const wHO = await trabajadorPorId(workerId); b.homeOffice = !!(wHO && wHO.homeOffice); if (b.homeOffice && !viaje && !serv) { b.inGeofence = false; b.locationName = 'Smart Work'; b.locationId = null; } }
   if (geo.alertas && geo.alertas.length) for (const a of geo.alertas)
     await geoEvento(geo.w, 'alerta', a, { ...geo.datos, tipo, ...(geo.noAsignado && /no asignado/.test(a) ? { no_asignado: geo.noAsignado } : {}) }, id);
   const resultado = await db.tx(async (c) => {
@@ -1151,9 +1201,11 @@ app.post('/api/pausas', aw(async (req, res) => {
     return res.status(403).json({ error: ver.mensaje || 'Dispositivo no autorizado', dispositivo_estado: ver.estado });
   const viajeP = await periodoViaje(workerId, 'pausa', b);                                // v2.24
   if (!viajeP) delete b.viaje;
-  const geo = viajeP ? { ok: true, viaje: true, alertas: [] } : await validarUbicacion(workerId, b, ver.dispositivo.tipo);   // v2.17
+  const servP = viajeP ? null : await periodoServicio(workerId, 'pausa', b);              // v2.36
+  const geo = (viajeP || servP) ? { ok: true, viaje: !!viajeP, alertas: [] } : await validarUbicacion(workerId, b, ver.dispositivo.tipo);   // v2.17
   if (!geo.ok) return res.status(403).json({ error: geo.error, geo_rechazo: !!geo.geo_rechazo });
   if (viajeP) { b.inGeofence = false; b.locationName = 'Día de viaje'; b.viaje = { activo: true, motivo: viajeP.motivo }; }
+  else if (servP) { b.inGeofence = false; b.locationName = 'Servicio (tras viaje): ' + servP.lugar; b.servicio_post_viaje = { activo: true, lugar: servP.lugar }; }
   else if (!geo.homeOffice) { b.inGeofence = true; b.locationId = geo.location.id; b.locationName = geo.location.name || b.locationName;
                          b.geo = { distancia_m: geo.distancia_m, accuracy: geo.datos.accuracy, medicion: geo.medicion || null }; }
   delete b.geoMuestras; delete b.geoTs; delete b.clientNow;
@@ -1884,7 +1936,13 @@ app.patch('/api/records/:id', aw(async (req, res) => {
   if ('jobHours' in b) {
     b.horas_pendientes = false;                                 // v2.18: salida del checador ya distribuida
     const reg0 = (await db.q('SELECT worker_tid FROM kiosco_registros WHERE id = $1', [req.params.id])).rows[0];   // v2.26
-    if (reg0) { const v = await validarJobHours(b.jobHours, null, reg0.worker_tid); if (v.error && /ADMIN/.test(v.error)) return res.status(400).json({ error: v.error }); }
+    // v2.35: aquí SOLO se valida el permiso de ADMIN. Antes se usaba la validación completa y se
+    // filtraba por la palabra "ADMIN"; otros mensajes que también la contienen (p. ej. "…no es un
+    // Job en WIP… o usa ADMIN") bloqueaban la edición de horas en Jobs que ya salieron de WIP.
+    if (reg0 && Array.isArray(b.jobHours) && b.jobHours.some(it => String((it && it.job) || '').trim().toUpperCase() === 'ADMIN' && (parseFloat(it.hours) || 0) > 0)) {
+      const w0 = await trabajadorPorId(reg0.worker_tid);
+      if (w0 && w0.permitirAdmin === false) return res.status(400).json({ error: 'Este trabajador no tiene permitido registrar horas en ADMIN: reparte las horas en los Jobs que trabajó.' });
+    }
   }
   params.push(JSON.stringify(b));
   for (const [col, v] of Object.entries(extra)) { params.push(v); sets.push(`${col} = $${params.length}`); }
