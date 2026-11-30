@@ -705,8 +705,17 @@ app.get('/api/locations', aw(async (req, res) => {
   const r = await db.q('SELECT * FROM kiosco_ubicaciones ORDER BY created_at');
   res.json(r.rows.map(ubicacion));
 }));
+// v2.37: el radio de la geocerca es editable, de 50 a 350 m
+const RADIO_MIN_M = 50, RADIO_MAX_M = 350;
+function validarRadio(v, obligatorio) {
+  if (v === undefined || v === null || v === '') return obligatorio ? { valor: 150 } : {};
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < RADIO_MIN_M || n > RADIO_MAX_M) return { error: `El radio de la geocerca debe estar entre ${RADIO_MIN_M} y ${RADIO_MAX_M} m` };
+  return { valor: Math.round(n) };
+}
 app.post('/api/locations', aw(async (req, res) => {
   const id = uuidv4();
+  { const vr = validarRadio((req.body || {}).radius, true); if (vr.error) return res.status(400).json({ error: vr.error }); req.body = { ...(req.body || {}), radius: vr.valor }; }
   const actor = String((req.body || {}).actor || '').slice(0, 60);                // v2.27: bitácora (admin o RRHH)
   const data = { radius: 150, ...req.body, createdAt: new Date().toISOString(), historial: [{ fecha: new Date().toISOString(), por: actor, accion: 'creado' }] };
   delete data.id; delete data.actor;
@@ -715,6 +724,7 @@ app.post('/api/locations', aw(async (req, res) => {
 }));
 app.put('/api/locations/:id', aw(async (req, res) => {
   const b = { ...req.body }; delete b.id;
+  if ('radius' in b) { const vr = validarRadio(b.radius, false); if (vr.error) return res.status(400).json({ error: vr.error }); b.radius = vr.valor; }
   const actor = String(b.actor || '').slice(0, 60); delete b.actor;                 // v2.27
   const prev = (await db.q('SELECT data FROM kiosco_ubicaciones WHERE id = $1', [req.params.id])).rows[0];
   if (prev) b.historial = [...((prev.data || {}).historial || []), { fecha: new Date().toISOString(), por: actor, accion: 'modificado',

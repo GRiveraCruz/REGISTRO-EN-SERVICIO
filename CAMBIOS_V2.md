@@ -1303,6 +1303,24 @@ Es el tipo predeterminado al abrir "➕ Registro manual".
   viaje 685-61: 4.5. Ya ninguna queda pendiente.
 - **Trabajador sin permiso de ADMIN** → se sigue rechazando ADMIN, ahora con el motivo en el aviso.
 
+## v2.37 — Radio de la geocerca editable (50 a 350 m)
+
+- **Al dar de alta o editar una ubicación,** el radio de la geocerca se ajusta con un **control deslizante**
+  o escribiendo los metros (de 10 en 10). El círculo del mapa cambia de tamaño al momento.
+- **Límites: mínimo 50 m, máximo 350 m.**
+  - **En pantalla:** se avisa si el valor está fuera de rango y no se guarda.
+  - **En el servidor:** `POST/PUT /api/locations` rechaza otro valor con "El radio de la geocerca debe estar
+    entre 50 y 350 m".
+- **Valor por omisión:** las ubicaciones nuevas empiezan en 150 m. Las existentes conservan su radio
+  (antes siempre 150 m).
+- **La validación de entrada/salida usa el radio de cada ubicación,** igual que la tabla, las tarjetas y el
+  mapa general. El cambio queda en la bitácora de la ubicación.
+
+**Probado:**
+- Radio 40 y 360 → rechazados. 200 → guardado. Editar a 351 → rechazado. Editar a 300 → guardado.
+- **Entrada a unos 250 m del punto con radio 300 → aceptada** en "Planta FINSA".
+- **En pantalla:** el modal carga 300; si se escribe 20, avisa "(50 a 350 m)".
+
 ## v2.36 — Servicio después del viaje (segundo registro Entrada–Salida en el día)
 
 **Caso:** el trabajador viaja (entrada y salida de "✈ Día de viaje") y al llegar va directo a hacer un

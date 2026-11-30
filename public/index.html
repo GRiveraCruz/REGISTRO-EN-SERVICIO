@@ -997,7 +997,7 @@
     <!-- PANEL: Ubicaciones -->
     <div class="panel" id="panel-ubicaciones">
       <div class="section-title">📍 Puntos de Registro</div>
-      <div class="section-sub">Geocercas de 150 m generadas automáticamente alrededor de cada punto</div>
+      <div class="section-sub">Geocerca alrededor de cada punto, de 50 a 350 m (editable en cada ubicación)</div>
       <div class="card">
         <div style="margin-bottom:16px;">
           <button class="btn btn-primary btn-full" style="max-width:220px;" onclick="openAddLocation()">+ Nueva Ubicación</button>
@@ -1658,7 +1658,15 @@
       <div class="form-group"><label>Nombre del punto</label><input id="lName" type="text" placeholder="Ej. Planta Norte" /></div>
       <div class="form-group"><label>Descripción</label><input id="lDesc" type="text" placeholder="Ej. Entrada principal" /></div>
     </div>
-    <p style="font-size:12px;color:var(--ink-soft);margin-bottom:8px;">📍 Toca el mapa para seleccionar la ubicación exacta. La geocerca de 150 m se genera automáticamente.</p>
+    <p style="font-size:12px;color:var(--ink-soft);margin-bottom:8px;">📍 Toca el mapa para seleccionar la ubicación exacta y ajusta el tamaño de la geocerca (50 a 350 m).</p>
+    <div class="form-group" style="margin-bottom:10px;">
+      <label>Radio de la geocerca: <b id="lRadioTxt">150 m</b></label>
+      <div style="display:flex;gap:10px;align-items:center;">
+        <input id="lRadioRange" type="range" min="50" max="350" step="10" value="150" oninput="locRadioSet(this.value)" style="flex:1;">
+        <input id="lRadio" type="number" min="50" max="350" step="10" value="150" inputmode="numeric" oninput="locRadioSet(this.value, true)" onchange="locRadioSet(this.value)" style="width:90px;">
+        <span style="font-size:12px;color:var(--ink-soft)">m</span>
+      </div>
+    </div>
     <div id="locationMap"></div>
     <div class="grid-2" style="margin-top:12px;">
       <div class="form-group"><label>Latitud</label><input id="lLat" type="number" step="0.000001" placeholder="19.432608" inputmode="decimal" /></div>
@@ -4255,9 +4263,22 @@ function openAddLocation() {
   document.getElementById('lDesc').value = '';
   document.getElementById('lLat').value = '';
   document.getElementById('lLng').value = '';
+  locRadioSet(150);                                                                // v2.37
   document.getElementById('mapModal').classList.add('open');
   setTimeout(initLocationMap, 200);
 }
+// v2.37: radio de la geocerca editable (50–350 m)
+const RADIO_MIN = 50, RADIO_MAX = 350;
+function locRadioSet(v, escribiendo) {
+  let n = parseInt(v, 10);
+  const num = document.getElementById('lRadio'), rng = document.getElementById('lRadioRange'), txt = document.getElementById('lRadioTxt');
+  if (escribiendo && (isNaN(n) || n < RADIO_MIN || n > RADIO_MAX)) { if (txt) txt.innerHTML = `<span style="color:#c8102e">${isNaN(n) ? '—' : n + ' m'} (50 a 350 m)</span>`; return; }
+  if (isNaN(n)) n = 150;
+  n = Math.min(RADIO_MAX, Math.max(RADIO_MIN, n));
+  if (num) num.value = n; if (rng) rng.value = n; if (txt) txt.textContent = n + ' m';
+  if (locationPickerCircle) locationPickerCircle.setRadius(n);
+}
+function locRadioActual() { const n = parseInt(document.getElementById('lRadio').value, 10); return isNaN(n) ? 150 : n; }
 
 function editLocation(id) {
   const l = locations.find(x => x.id === id);
@@ -4267,6 +4288,7 @@ function editLocation(id) {
   document.getElementById('lDesc').value = l.description || '';
   document.getElementById('lLat').value = l.lat;
   document.getElementById('lLng').value = l.lng;
+  locRadioSet(l.radius || 150);                                                    // v2.37
   document.getElementById('mapModal').classList.add('open');
   setTimeout(() => {
     initLocationMap();
@@ -4299,7 +4321,7 @@ function placePickerMarker(lat, lng) {
   if (locationPickerMarker) locationPickerMarker.remove();
   if (locationPickerCircle) locationPickerCircle.remove();
   locationPickerMarker = L.marker([lat, lng]).addTo(locationMapInstance);
-  locationPickerCircle = L.circle([lat, lng], { radius: 150, color: '#C8102E', fillColor: '#C8102E', fillOpacity: 0.2 }).addTo(locationMapInstance);
+  locationPickerCircle = L.circle([lat, lng], { radius: locRadioActual(), color: '#C8102E', fillColor: '#C8102E', fillOpacity: 0.2 }).addTo(locationMapInstance);
   locationMapInstance.setView([lat, lng], 16);
 }
 
@@ -4318,9 +4340,10 @@ async function saveLocation() {
     description: document.getElementById('lDesc').value.trim(),
     lat: document.getElementById('lLat').value,
     lng: document.getElementById('lLng').value,
-    radius: 150
+    radius: parseInt(document.getElementById('lRadio').value, 10)                  // v2.37
   };
   if (!data.name || !data.lat || !data.lng) return toast('Complete nombre y coordenadas', 'error');
+  if (isNaN(data.radius) || data.radius < RADIO_MIN || data.radius > RADIO_MAX) return toast('El radio de la geocerca debe estar entre 50 y 350 m', 'error');
   const url = id ? `/api/locations/${id}` : '/api/locations';
   const method = id ? 'PUT' : 'POST';
   const r = await fetch(url, { method, headers:{'Content-Type':'application/json'}, body: JSON.stringify({ ...data, actor: currentUser && (currentUser.username || currentUser.name) }) });   // v2.27: bitácora
