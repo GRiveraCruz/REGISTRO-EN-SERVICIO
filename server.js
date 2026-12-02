@@ -63,7 +63,35 @@ const aw = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch
 });
 
 const hashPin = (pin) => crypto.createHmac('sha256', PIN_SECRET).update(String(pin)).digest('hex');
-const DEFAULT_NOTIF = Array.from({ length: 5 }, () => ({ name: '', phone: '', apikey: '', active: false }));
+const DEFAULT_NOTIF = Array.from({ length: 5 }, () => ({ name: '', phone: '', apikey: '', email: '', active: false }));
+// ─── CORREO (v2.38) ───────────────────────────────────────────────────────────
+// El kiosco no tiene credenciales de correo: envía a través de Persico Suite (POST /api/correo/externo,
+// con X-Sync-Key). La Suite usa un proveedor de correo por API (Brevo, Resend…).
+const EMAIL_RE = /^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$/;
+async function enviarCorreo(para, asunto, texto, origen) {
+  para = (para || []).filter(x => EMAIL_RE.test(String(x || '').trim()));
+  if (!para.length) return { ok: false, error: 'Sin correos' };
+  if (!SUITE_URL || !SYNC_API_KEY) return { ok: false, error: 'SUITE_URL / SYNC_API_KEY no configurados' };
+  try {
+    const r = await fetch(`${SUITE_URL}/api/correo/externo`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Sync-Key': SYNC_API_KEY },
+      body: JSON.stringify({ para, asunto, texto, origen, boton: KIOSCO_URL ? { url: KIOSCO_URL, texto: 'Abrir el kiosco' } : null }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { console.error('[Correo]', asunto, d.error || r.status); return { ok: false, error: d.error || ('HTTP ' + r.status) }; }
+    return { ok: true };
+  } catch (e) { console.error('[Correo]', e.message); return { ok: false, error: 'No se pudo contactar a la Suite: ' + e.message }; }
+}
+const KIOSCO_URL = (process.env.KIOSCO_URL || '').trim().replace(/\/+$/, '');
+// Aviso a los contactos de Notificaciones: WhatsApp (si tienen apikey) y correo (si tienen correo)
+async function avisarContactos(asunto, texto, origen) {
+  let destinos; try { destinos = await leerNotificaciones(); } catch (e) { destinos = []; }
+  const act = (destinos || []).filter(x => x.active);
+  for (const d of act.filter(x => x.phone && x.apikey)) {
+    const url = `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(d.phone)}&text=${encodeURIComponent(texto)}&apikey=${encodeURIComponent(d.apikey)}`;
+    fetch(url).catch(e => console.error(`[WhatsApp] ${d.name || d.phone}:`, e.message));
+  }
+  const correos = act.map(x => (x.email || '').trim()).filter(x => EMAIL_RE.test(x));
+  if (correos.length) enviarCorreo(correos, asunto, texto.replace(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]\uFE0F?/gu, '').trim(), origen);
+}
 async function leerNotificaciones() { return await db.getConfig('notificaciones', DEFAULT_NOTIF); }
 
 // ─── TRABAJADORES (de Control de Personal de la Suite) ───────────────────────
@@ -404,6 +432,10 @@ async function verificarDispositivo(req, workerId, deviceId, info) {
     await c.query(`INSERT INTO kiosco_dispositivos (id, worker_tid, device_hash, estado, data) VALUES ($1,$2,$3,$4,$5)`,
                   [uuidv4(), workerId, h, estado, JSON.stringify({ alta: ahora, ultimo_uso: ahora, primero: disp, ultimo: disp, motivo, categoria: cat, aliases: hs ? [hs] : [],
                     autorizado_por: estado === 'autorizado' ? 'automático' : null, autorizado_at: estado === 'autorizado' ? ahora : null })]);
+    if (estado !== 'autorizado') {                                                            // v2.38: aviso a RRHH
+      const wn = ((await c.query('SELECT nombre FROM personal WHERE tid = $1', [workerId])).rows[0] || {}).nombre || workerId;
+      setImmediate(() => avisarContactos(`Dispositivo por autorizar · ${wn}`, `📱 Persico — Dispositivo por autorizar\n👤 ${wn}\n💻 ${NOMBRE_TIPO[disp.tipo] || disp.tipo}${disp.os ? ' · ' + disp.os : ''}${disp.navegador ? ' · ' + disp.navegador : ''}\n📝 ${motivo}\n\nAutoriza o rechaza en el kiosco → Dispositivos.`, 'dispositivo'));
+    }
     if (estado === 'autorizado') return { estado, dispositivo: disp, nuevo: true, mensaje: compartido ? '' : `Este ${NOMBRE_TIPO[disp.tipo].toLowerCase()} quedó registrado como tu ${NOMBRE_CAT[cat]} para registrar asistencia.` };
     return { estado, dispositivo: disp, nuevo: true,
              mensaje: `Este dispositivo no está autorizado (${motivo}). Se envió la solicitud a Recursos Humanos; mientras tanto no puedes registrar entrada o salida desde aquí.` };
@@ -489,19 +521,9 @@ function periodoTexto({ modalidad, fecha_inicio, fecha_fin, fecha, hora_inicio, 
   return `${fecha_inicio} al ${fecha_fin}`;
 }
 
-async function notificarNuevoPermisoWhatsApp(worker, body) {
-  let destinos;
-  try { destinos = await leerNotificaciones(); } catch (e) { destinos = []; }
-  const activos = destinos.filter(d => d.active && d.phone && d.apikey);
-  if (!activos.length) return;
-
+async function notificarNuevoPermisoWhatsApp(worker, body) {     // v2.38: WhatsApp y correo
   const texto = `🔔 Persico Suite\nNueva solicitud de permiso:\n👤 ${worker.name}\n📋 Tipo: ${body.tipo}\n📅 Periodo: ${periodoTexto(body)}\n\nRevisa y autoriza en la Suite → Recursos Humanos → Permisos.`;
-  const encoded = encodeURIComponent(texto);
-
-  for (const d of activos) {
-    const url = `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(d.phone)}&text=${encoded}&apikey=${encodeURIComponent(d.apikey)}`;
-    fetch(url).catch(e => console.error(`[WhatsApp] Error notificando a ${d.name || d.phone}:`, e.message));
-  }
+  avisarContactos(`Solicitud de permiso · ${worker.name}`, texto, 'permiso');
 }
 
 app.get('/api/notifications', aw(async (req, res) => res.json(await leerNotificaciones())));
@@ -515,6 +537,7 @@ app.put('/api/notifications', aw(async (req, res) => {
       name: (n.name || '').trim(),
       phone: (n.phone || '').trim(),
       apikey: (n.apikey || '').trim(),
+      email: (n.email || '').trim().slice(0, 120),
       active: !!n.active,
     });
   }
@@ -535,6 +558,14 @@ app.post('/api/notifications/test/:index', aw(async (req, res) => {
   } catch (e) {
     res.status(502).json({ error: 'No se pudo contactar a CallMeBot: ' + e.message });
   }
+}));
+
+app.post('/api/notifications/test-email/:index', aw(async (req, res) => {
+  const d = (await leerNotificaciones())[req.params.index];
+  if (!d || !EMAIL_RE.test((d.email || '').trim())) return res.status(400).json({ error: 'Captura un correo válido y guarda primero' });
+  const r = await enviarCorreo([d.email.trim()], 'Prueba de correo — Kiosco de asistencia', 'Si recibes este mensaje, los avisos por correo del kiosco funcionan.', 'prueba');
+  if (!r.ok) return res.status(502).json({ error: r.error });
+  res.json({ success: true });
 }));
 
 app.post('/api/permisos', aw(async (req, res) => {
@@ -1369,7 +1400,7 @@ app.post('/api/registros-condicionados', aw(async (req, res) => {
                  solicitado: new Date().toISOString(), entrada_ts: tipo === 'salida' ? ant.ts : null };
   await db.q('INSERT INTO kiosco_registros_pendientes (id, worker_tid, worker_name, tipo, ts, data) VALUES ($1,$2,$3,$4,$5,$6)',
              [id, workerId, w.name, tipo, ts.toISOString(), JSON.stringify(data)]);
-  avisarWhatsApp(`🕒 Persico — Registro condicionado\n👤 ${w.name}\n${tipo === 'entrada' ? '🟢 Entrada' : '🔴 Salida'}: ${fmt(ts)}\n📝 ${motivo}\n\nAutoriza o rechaza en el kiosco → Reportes → Registros condicionados.`);
+  avisarContactos(`Registro condicionado · ${w.name}`, `🕒 Persico — Registro condicionado\n👤 ${w.name}\n${tipo === 'entrada' ? '🟢 Entrada' : '🔴 Salida'}: ${fmt(ts)}\n📝 ${motivo}\n\nAutoriza o rechaza en el kiosco → Reportes → Registros condicionados.`, 'condicionado');
   console.log(`[CONDICIONADO] ${w.name} solicitó ${tipo} ${ts.toISOString()}: ${motivo}`);
   res.json({ success: true, pendiente: pendienteApi({ id, worker_tid: workerId, worker_name: w.name, tipo, ts: ts.toISOString(), estado: 'pendiente', data }) });
 }));

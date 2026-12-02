@@ -1303,6 +1303,23 @@ Es el tipo predeterminado al abrir "➕ Registro manual".
   viaje 685-61: 4.5. Ya ninguna queda pendiente.
 - **Trabajador sin permiso de ADMIN** → se sigue rechazando ADMIN, ahora con el motivo en el aviso.
 
+## v2.38 — Avisos por correo (a través de Persico Suite)
+
+- **En Notificaciones,** cada contacto tiene ahora un campo **Correo** y el botón **"✉ Probar correo"**.
+  - El WhatsApp (CallMeBot) sigue igual.
+  - Un contacto puede tener WhatsApp, correo o ambos.
+- **El kiosco no guarda credenciales de correo:** envía a través de la Suite (`POST /api/correo/externo`
+  con `SYNC_API_KEY`). La Suite usa su proveedor por API (Brevo…), configurado en sus variables. Ver
+  GUIA_CORREO.md en la Suite.
+- **Avisos por correo:**
+  - **solicitud de permiso;**
+  - **registro condicionado pendiente;**
+  - **dispositivo por autorizar** (nuevo aviso, también por WhatsApp).
+- **Variable opcional `KIOSCO_URL`:** dirección pública del kiosco, para el botón "Abrir el kiosco".
+
+**Probado:** guardar correo del contacto; prueba enviada; contacto sin correo → aviso claro; dispositivo
+nuevo pendiente y registro condicionado → correos a RRHH a través de la Suite.
+
 ## v2.37 — Radio de la geocerca editable (50 a 350 m)
 
 - **Al dar de alta o editar una ubicación,** el radio de la geocerca se ajusta con un **control deslizante**

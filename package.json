@@ -1,6 +1,6 @@
 {
   "name": "persico-attendance",
-  "version": "2.37.0",
+  "version": "2.38.0",
   "description": "Sistema de registro de entrada/salida Persico México",
   "main": "server.js",
   "scripts": {
